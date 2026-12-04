@@ -30,10 +30,12 @@ class RuntimeSettings:
     sample_data_dir: Path
     telemetry_db_path: Path
     audit_db_path: Path
+    authorization_db_path: Path
     allowed_lateness_seconds: int
     telemetry_stale_ttl_seconds: int
     schema_registry: dict[str, Any]
     ranking_policy: dict[str, Any]
+    authorization_policy: dict[str, Any]
 
     def to_summary_dict(self) -> dict[str, Any]:
         return {
@@ -45,6 +47,7 @@ class RuntimeSettings:
             "telemetry_stale_ttl_seconds": self.telemetry_stale_ttl_seconds,
             "active_schema_version": self.schema_registry.get("active_schema_version"),
             "policy_version": self.ranking_policy.get("policy_version"),
+            "authorization_policy_version": self.authorization_policy.get("policy_version"),
         }
 
 
@@ -77,6 +80,8 @@ def load_runtime_settings(
 
     schema_registry = _load_json_file(resolved_cfg_dir / "schema_registry.json")
     ranking_policy = _load_json_file(resolved_cfg_dir / "ranking_policy.json")
+    auth_path = resolved_cfg_dir / "authorization_policy.json"
+    authorization_policy = _load_json_file(auth_path) if auth_path.is_file() else {}
 
     env_lateness = os.environ.get("EV_CHARGER_ALLOWED_LATENESS_S")
     allowed_lateness = (
@@ -98,8 +103,10 @@ def load_runtime_settings(
         sample_data_dir=resolved_sample_dir,
         telemetry_db_path=resolved_data_dir / "telemetry_snapshots.sqlite3",
         audit_db_path=resolved_data_dir / "serve_audit.sqlite3",
+        authorization_db_path=resolved_data_dir / "authorization_state.sqlite3",
         allowed_lateness_seconds=allowed_lateness,
         telemetry_stale_ttl_seconds=stale_ttl,
         schema_registry=schema_registry,
         ranking_policy=ranking_policy,
+        authorization_policy=authorization_policy,
     )

@@ -1,0 +1,130 @@
+{
+  "policy_name": "intercity_highway_charging_authorization",
+  "policy_version": "auth_policy_2026_12_v1",
+  "operator_grants": [
+    {
+      "grant_id": "OPG_EAST_CORRIDOR",
+      "subject_type": "OPERATOR",
+      "subject_name": "EastCorridorGrid",
+      "status": "ACTIVE",
+      "effective_from_ts": 1700000000,
+      "effective_to_ts": null,
+      "version": 1,
+      "note": "东部走廊运营商长期合约"
+    },
+    {
+      "grant_id": "OPG_JIANGSU_HIGHWAY",
+      "subject_type": "OPERATOR",
+      "subject_name": "JiangsuHighwayCharge",
+      "status": "ACTIVE",
+      "effective_from_ts": 1700000000,
+      "effective_to_ts": null,
+      "version": 1,
+      "note": "江苏高速公网运营商合约"
+    },
+    {
+      "grant_id": "OPG_COASTAL",
+      "subject_type": "OPERATOR",
+      "subject_name": "CoastalChargeNet",
+      "status": "ACTIVE",
+      "effective_from_ts": 1700000000,
+      "effective_to_ts": null,
+      "version": 1,
+      "note": "沿海走廊运营商合约"
+    },
+    {
+      "grant_id": "OPG_PILOT_EDGE",
+      "subject_type": "OPERATOR",
+      "subject_name": "PilotEdgeOperator",
+      "status": "ACTIVE",
+      "effective_from_ts": 1700000000,
+      "effective_to_ts": null,
+      "version": 1,
+      "note": "辅道实验桩群试点运营商（测试中可被撤权）"
+    },
+    {
+      "grant_id": "OPG_EXITED_CORRIDOR",
+      "subject_type": "OPERATOR",
+      "subject_name": "ExitedCorridorOperator",
+      "status": "REVOKED",
+      "effective_from_ts": 1700000000,
+      "effective_to_ts": 1796200000,
+      "version": 2,
+      "note": "已退出走廊运营商：合约终止，站点不得推荐，历史样本全部隔离"
+    },
+    {
+      "grant_id": "OPG_FLEET_DEDICATED_CO",
+      "subject_type": "OPERATOR",
+      "subject_name": "DedicatedFleetChargeCo",
+      "status": "ACTIVE",
+      "effective_from_ts": 1700000000,
+      "effective_to_ts": null,
+      "version": 1,
+      "note": "专属车队场站运营公司（运营商合约存续，车企授权单独控制）"
+    }
+  ],
+  "oem_grants": [
+    {
+      "grant_id": "OEM_GRANT_STARRIDE",
+      "subject_type": "VEHICLE_GROUP",
+      "subject_name": "StarRideFleet",
+      "status": "ACTIVE",
+      "effective_from_ts": 1700000000,
+      "effective_to_ts": null,
+      "version": 1,
+      "note": "星驰车企车队对专属超充站的准入授权（测试中可被撤权）"
+    }
+  ],
+  "station_access_policies": [
+    {
+      "station_id": "G2_HUAQIAO_UP",
+      "operator_name": "EastCorridorGrid",
+      "access_type": "PUBLIC"
+    },
+    {
+      "station_id": "G2_YANGCHENG_UP",
+      "operator_name": "EastCorridorGrid",
+      "access_type": "PUBLIC"
+    },
+    {
+      "station_id": "G2_MEICUN_UP",
+      "operator_name": "JiangsuHighwayCharge",
+      "access_type": "PUBLIC"
+    },
+    {
+      "station_id": "G2_XIZHANG_UP",
+      "operator_name": "JiangsuHighwayCharge",
+      "access_type": "PUBLIC"
+    },
+    {
+      "station_id": "G2_LUZHI_OOD_UP",
+      "operator_name": "PilotEdgeOperator",
+      "access_type": "PUBLIC"
+    },
+    {
+      "station_id": "G15_TAICANG_DOWN",
+      "operator_name": "CoastalChargeNet",
+      "access_type": "PUBLIC"
+    },
+    {
+      "station_id": "G2_EXITED_UP",
+      "operator_name": "ExitedCorridorOperator",
+      "access_type": "PUBLIC"
+    },
+    {
+      "station_id": "G2_FLEET_STARRIDE_UP",
+      "operator_name": "DedicatedFleetChargeCo",
+      "access_type": "FLEET_EXCLUSIVE",
+      "fleet_grant_subject": "StarRideFleet"
+    }
+  ],
+  "vehicle_group_map": {
+    "VIN_EV800_1029": "StarRideFleet",
+    "VIN_EV800_3091": "StarRideFleet",
+    "VIN_STARRIDE_77": "StarRideFleet",
+    "VIN_EV400_2044": "PublicSocialVehicles",
+    "VIN_E2E_1": "PublicSocialVehicles",
+    "VIN_HTTP_1": "PublicSocialVehicles",
+    "VIN_AUDIT_1": "PublicSocialVehicles"
+  }
+}

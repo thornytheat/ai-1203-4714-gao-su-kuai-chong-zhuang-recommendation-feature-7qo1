@@ -20,6 +20,8 @@ ROUTE_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/api/v1/audit/receipts", "summary": "按走廊或回执编号查询历史推荐审计回执"},
     {"method": "GET", "path": "/api/v1/audit/health", "summary": "聚合查询线上遥测降级比例与 OOD 拒识健康看板"},
     {"method": "POST", "path": "/api/v1/audit/export", "summary": "原子导出服务回执 JSON 快照并返回 SHA-256 校验码"},
+    {"method": "GET", "path": "/api/v1/authorization/status", "summary": "查看当前授权版本、运营商/车企授权与站点准入策略"},
+    {"method": "POST", "path": "/api/v1/authorization/revoke", "summary": "撤销运营商或车企授权并签发新版本授权快照"},
 )
 
 
@@ -99,6 +101,10 @@ class ChargerFeatureRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, pipeline.audit_health().to_dict())
             return
 
+        if route_path == "/api/v1/authorization/status":
+            self._send_json(HTTPStatus.OK, pipeline.authorization_status())
+            return
+
         if route_path == "/api/v1/audit/receipts":
             receipt_id = query.get("receipt_id", [None])[0]
             if receipt_id:
@@ -162,6 +168,24 @@ class ChargerFeatureRequestHandler(BaseHTTPRequestHandler):
             limit_val = int(body.get("limit", 100)) if str(body.get("limit", "100")).isdigit() else 100
             manifest = pipeline.export_audit_snapshot(output_path, corridor_id=corridor, limit=limit_val)
             self._send_json(HTTPStatus.OK, manifest.to_dict())
+            return
+
+        if route_path == "/api/v1/authorization/revoke":
+            if not isinstance(body, dict) or not str(body.get("grant_id", "")).strip():
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "grant_id is required to revoke an authorization"},
+                )
+                return
+            try:
+                result = pipeline.revoke_authorization_grant(
+                    str(body["grant_id"]).strip(),
+                    revoked_ts=body.get("revoked_ts"),
+                )
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, result)
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown route: {route_path}"})

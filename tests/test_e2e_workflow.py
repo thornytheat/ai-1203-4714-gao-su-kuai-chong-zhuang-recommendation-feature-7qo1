@@ -35,7 +35,7 @@ class TestEndToEndWorkflow(unittest.TestCase):
 
     def test_e2e_normal_pipeline_multi_version_and_missing_station_fallback(self) -> None:
         boot = bootstrap_sample_workspace(self.pipeline, include_dirty=False)
-        self.assertEqual(boot["registered_stations"], 6)
+        self.assertEqual(boot["registered_stations"], 8)
         self.assertGreaterEqual(boot["normal_ingested"], 6)
 
         outcome = self.pipeline.recommend(

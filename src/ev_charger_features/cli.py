@@ -54,6 +54,12 @@ def build_argument_parser() -> argparse.ArgumentParser:
     serve_cmd.add_argument("--port", type=int, default=8000, help="监听端口")
     serve_cmd.add_argument("--bootstrap-sample", action="store_true", help="启动前自动灌入样例台账与遥测")
 
+    auth_cmd = subparsers.add_parser("auth-revoke", help="撤销运营商/车企授权并签发新版本授权快照")
+    auth_cmd.add_argument("--grant-id", required=True, help="待撤销授权编号（如 OPG_PILOT_EDGE / OEM_GRANT_STARRIDE）")
+    auth_cmd.add_argument("--revoked-ts", type=int, default=None, help="可选：撤权生效 UNIX 秒时间戳")
+
+    auth_status_cmd = subparsers.add_parser("auth-status", help="查看当前授权版本与准入策略快照")
+
     return parser
 
 
@@ -152,6 +158,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             pass
         finally:
             server.server_close()
+        return 0
+
+    if args.command == "auth-revoke":
+        result = pipeline.revoke_authorization_grant(
+            args.grant_id,
+            revoked_ts=args.revoked_ts,
+        )
+        _emit_json(result)
+        return 0
+
+    if args.command == "auth-status":
+        _emit_json(pipeline.authorization_status())
         return 0
 
     parser.error(f"Unsupported command: {args.command}")

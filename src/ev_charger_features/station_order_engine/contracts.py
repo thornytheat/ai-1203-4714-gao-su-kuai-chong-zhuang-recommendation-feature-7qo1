@@ -131,6 +131,9 @@ class RankedStationCandidate:
     config_hash: str
     frame_digest: str
     late_frame_count: int
+    authorization_version: int | None = None
+    admission_reason: str = ""
+    access_type: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -158,6 +161,9 @@ class RankedStationCandidate:
             "config_hash": self.config_hash,
             "frame_digest": self.frame_digest,
             "late_frame_count": self.late_frame_count,
+            "authorization_version": self.authorization_version,
+            "admission_reason": self.admission_reason,
+            "access_type": self.access_type,
         }
 
 

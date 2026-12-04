@@ -17,6 +17,8 @@ from ev_charger_features.trip_context_codec import TripContext
 from .contracts import (
     AtomicExportManifest,
     AuditHealthSummary,
+    AuthorizationAuditContext,
+    ExcludedStationAudit,
     ServeAuditReceipt,
     ServeRankAuditItem,
 )
@@ -44,11 +46,17 @@ def write_json_atomic(target_path: str | Path, payload: Any) -> tuple[str, int]:
     return digest, len(serialized)
 
 
-def _build_snapshot_digest(ranking: RankingResult, active_schema_version: str, config_hash: str) -> str:
+def _build_snapshot_digest(
+    ranking: RankingResult,
+    active_schema_version: str,
+    config_hash: str,
+    authorization_version: int | None = None,
+) -> str:
     material = {
         "request_id": ranking.request_id,
         "active_schema_version": active_schema_version,
         "config_hash": config_hash,
+        "authorization_version": authorization_version,
         "policy_version": ranking.policy_version,
         "frames": [
             {
@@ -57,6 +65,7 @@ def _build_snapshot_digest(ranking: RankingResult, active_schema_version: str, c
                 "frame_digest": cand.frame_digest,
                 "degrade_reason": cand.degrade_reason,
                 "ood_rejected": cand.ood_rejected,
+                "authorization_version": cand.authorization_version,
             }
             for cand in ranking.candidates
         ],
@@ -101,7 +110,10 @@ class ChargeServeAuditStore:
                     fallback_station_count INTEGER NOT NULL,
                     late_telemetry_station_count INTEGER NOT NULL,
                     degrade_reason_counts_json TEXT NOT NULL,
-                    trip_sentinel_fields_json TEXT NOT NULL
+                    trip_sentinel_fields_json TEXT NOT NULL,
+                    authorization_version INTEGER,
+                    authorization_policy_hash TEXT NOT NULL DEFAULT '',
+                    sample_eligibility_reason_counts_json TEXT NOT NULL DEFAULT '{}'
                 );
 
                 CREATE TABLE IF NOT EXISTS serve_rank_items (
@@ -123,6 +135,21 @@ class ChargeServeAuditStore:
                     config_hash TEXT NOT NULL,
                     frame_digest TEXT NOT NULL,
                     late_frame_count INTEGER NOT NULL,
+                    authorization_version INTEGER,
+                    admission_reason TEXT NOT NULL DEFAULT '',
+                    access_type TEXT NOT NULL DEFAULT '',
+                    FOREIGN KEY (receipt_id) REFERENCES serve_receipts(receipt_id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS serve_excluded_stations (
+                    excluded_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    receipt_id TEXT NOT NULL,
+                    station_id TEXT NOT NULL,
+                    operator_name TEXT NOT NULL,
+                    access_type TEXT NOT NULL,
+                    reason_code TEXT NOT NULL,
+                    matched_grant_id TEXT,
+                    basis TEXT NOT NULL,
                     FOREIGN KEY (receipt_id) REFERENCES serve_receipts(receipt_id) ON DELETE CASCADE
                 );
 
@@ -130,8 +157,31 @@ class ChargeServeAuditStore:
                     ON serve_receipts (served_ts DESC, receipt_id DESC);
                 CREATE INDEX IF NOT EXISTS idx_rank_items_receipt
                     ON serve_rank_items (receipt_id, rank ASC);
+                CREATE INDEX IF NOT EXISTS idx_excluded_receipt
+                    ON serve_excluded_stations (receipt_id);
                 """
             )
+            self._migrate_authorization_columns(conn)
+
+    def _migrate_authorization_columns(self, conn: sqlite3.Connection) -> None:
+        """对 M8 之前创建的审计库做幂等列迁移，保证旧 SQLite 文件可继续使用。"""
+        receipt_cols = {row["name"] for row in conn.execute("PRAGMA table_info(serve_receipts)").fetchall()}
+        if "authorization_version" not in receipt_cols:
+            conn.execute("ALTER TABLE serve_receipts ADD COLUMN authorization_version INTEGER")
+        if "authorization_policy_hash" not in receipt_cols:
+            conn.execute("ALTER TABLE serve_receipts ADD COLUMN authorization_policy_hash TEXT NOT NULL DEFAULT ''")
+        if "sample_eligibility_reason_counts_json" not in receipt_cols:
+            conn.execute(
+                "ALTER TABLE serve_receipts "
+                "ADD COLUMN sample_eligibility_reason_counts_json TEXT NOT NULL DEFAULT '{}'"
+            )
+        item_cols = {row["name"] for row in conn.execute("PRAGMA table_info(serve_rank_items)").fetchall()}
+        if "authorization_version" not in item_cols:
+            conn.execute("ALTER TABLE serve_rank_items ADD COLUMN authorization_version INTEGER")
+        if "admission_reason" not in item_cols:
+            conn.execute("ALTER TABLE serve_rank_items ADD COLUMN admission_reason TEXT NOT NULL DEFAULT ''")
+        if "access_type" not in item_cols:
+            conn.execute("ALTER TABLE serve_rank_items ADD COLUMN access_type TEXT NOT NULL DEFAULT ''")
 
     def journal_mode(self) -> str:
         with self._connect() as conn:
@@ -146,12 +196,23 @@ class ChargeServeAuditStore:
         active_schema_version: str,
         config_hash: str,
         served_ts: int | None = None,
+        authorization_context: AuthorizationAuditContext | None = None,
     ) -> ServeAuditReceipt:
-        """将一次精排结果及特征血缘写入 WAL 数据库并返回回执。"""
+        """将一次精排结果及特征血缘写入 WAL 数据库并返回回执（含授权版本与准入依据）。"""
         now_ts = int(served_ts) if served_ts is not None else int(time.time())
-        snapshot_digest = _build_snapshot_digest(ranking, active_schema_version, config_hash)
-        receipt_seed = f"{trip.request_id}:{now_ts}:{snapshot_digest[:16]}"
-        receipt_id = "rcpt_" + hashlib.sha256(receipt_seed.encode("utf-8")).hexdigest()[:16]
+        auth_version = (
+            authorization_context.authorization_version if authorization_context is not None else None
+        )
+        auth_hash = authorization_context.authorization_policy_hash if authorization_context is not None else ""
+        snapshot_digest = _build_snapshot_digest(
+            ranking,
+            active_schema_version,
+            config_hash,
+            authorization_version=auth_version,
+        )
+        receipt_seed = f"{trip.request_id}:{now_ts}:{snapshot_digest}:{auth_hash}"
+        # 使用完整 SHA-256 作为回执主键，避免截断前缀在同请求多版本（撤权重推）场景下碰撞。
+        receipt_id = "rcpt_" + hashlib.sha256(receipt_seed.encode("utf-8")).hexdigest()
 
         degrade_counts: dict[str, int] = {}
         audit_items: list[ServeRankAuditItem] = []
@@ -175,9 +236,29 @@ class ChargeServeAuditStore:
                     config_hash=cand.config_hash,
                     frame_digest=cand.frame_digest,
                     late_frame_count=cand.late_frame_count,
+                    authorization_version=(
+                        cand.authorization_version
+                        if cand.authorization_version is not None
+                        else auth_version
+                    ),
+                    admission_reason=(
+                        authorization_context.station_admission_reasons.get(cand.station_id, "")
+                        if authorization_context is not None
+                        else ""
+                    ),
+                    access_type=(
+                        authorization_context.station_access_types.get(cand.station_id, "")
+                        if authorization_context is not None
+                        else ""
+                    ),
                 )
             )
 
+        eligibility_counts = (
+            dict(authorization_context.sample_eligibility_reason_counts)
+            if authorization_context is not None
+            else {}
+        )
         with self._connect() as conn:
             conn.execute(
                 """
@@ -186,8 +267,10 @@ class ChargeServeAuditStore:
                     active_schema_version, config_hash, policy_version, feature_snapshot_digest,
                     total_evaluated, released_count, ood_rejected_count,
                     fallback_station_count, late_telemetry_station_count,
-                    degrade_reason_counts_json, trip_sentinel_fields_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    degrade_reason_counts_json, trip_sentinel_fields_json,
+                    authorization_version, authorization_policy_hash,
+                    sample_eligibility_reason_counts_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     receipt_id,
@@ -206,6 +289,9 @@ class ChargeServeAuditStore:
                     ranking.late_telemetry_station_count,
                     json.dumps(degrade_counts, ensure_ascii=False, sort_keys=True),
                     json.dumps(list(trip.sentinel_fields), ensure_ascii=False),
+                    auth_version,
+                    auth_hash,
+                    json.dumps(eligibility_counts, ensure_ascii=False, sort_keys=True),
                 ),
             )
             for item in audit_items:
@@ -216,8 +302,9 @@ class ChargeServeAuditStore:
                         calibrated_confidence, expected_wait_minutes, effective_power_kw,
                         release_allowed, ood_rejected, ood_reasons_json,
                         fallback_used, degrade_reason, prior_level,
-                        source_schema_version, config_hash, frame_digest, late_frame_count
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        source_schema_version, config_hash, frame_digest, late_frame_count,
+                        authorization_version, admission_reason, access_type
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         receipt_id,
@@ -237,8 +324,30 @@ class ChargeServeAuditStore:
                         item.config_hash,
                         item.frame_digest,
                         item.late_frame_count,
+                        item.authorization_version,
+                        item.admission_reason,
+                        item.access_type,
                     ),
                 )
+            if authorization_context is not None:
+                for excluded in authorization_context.excluded_stations:
+                    conn.execute(
+                        """
+                        INSERT INTO serve_excluded_stations (
+                            receipt_id, station_id, operator_name, access_type,
+                            reason_code, matched_grant_id, basis
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            receipt_id,
+                            excluded.station_id,
+                            excluded.operator_name,
+                            excluded.access_type,
+                            excluded.reason_code,
+                            excluded.matched_grant_id,
+                            excluded.basis,
+                        ),
+                    )
 
         return ServeAuditReceipt(
             receipt_id=receipt_id,
@@ -258,6 +367,14 @@ class ChargeServeAuditStore:
             degrade_reason_counts=degrade_counts,
             trip_sentinel_fields=trip.sentinel_fields,
             items=tuple(audit_items),
+            authorization_version=auth_version,
+            authorization_policy_hash=auth_hash,
+            excluded_stations=(
+                tuple(authorization_context.excluded_stations)
+                if authorization_context is not None
+                else ()
+            ),
+            sample_eligibility_reason_counts=eligibility_counts,
         )
 
     def _hydrate_receipt(self, conn: sqlite3.Connection, row: sqlite3.Row) -> ServeAuditReceipt:
@@ -283,8 +400,34 @@ class ChargeServeAuditStore:
                 config_hash=str(entry["config_hash"]),
                 frame_digest=str(entry["frame_digest"]),
                 late_frame_count=int(entry["late_frame_count"]),
+                authorization_version=(
+                    None if entry["authorization_version"] is None else int(entry["authorization_version"])
+                ),
+                admission_reason=str(entry["admission_reason"]),
+                access_type=str(entry["access_type"]),
             )
             for entry in item_rows
+        )
+        excluded_rows = conn.execute(
+            "SELECT * FROM serve_excluded_stations WHERE receipt_id = ? ORDER BY excluded_id ASC",
+            (str(row["receipt_id"]),),
+        ).fetchall()
+        excluded = tuple(
+            ExcludedStationAudit(
+                station_id=str(entry["station_id"]),
+                operator_name=str(entry["operator_name"]),
+                access_type=str(entry["access_type"]),
+                reason_code=str(entry["reason_code"]),
+                matched_grant_id=(None if entry["matched_grant_id"] is None else str(entry["matched_grant_id"])),
+                basis=str(entry["basis"]),
+            )
+            for entry in excluded_rows
+        )
+        receipt_cols = set(row.keys())
+        eligibility_json = (
+            str(row["sample_eligibility_reason_counts_json"])
+            if "sample_eligibility_reason_counts_json" in receipt_cols
+            else "{}"
         )
         return ServeAuditReceipt(
             receipt_id=str(row["receipt_id"]),
@@ -304,6 +447,18 @@ class ChargeServeAuditStore:
             degrade_reason_counts=dict(json.loads(str(row["degrade_reason_counts_json"]))),
             trip_sentinel_fields=tuple(json.loads(str(row["trip_sentinel_fields_json"]))),
             items=items,
+            authorization_version=(
+                None
+                if "authorization_version" not in receipt_cols or row["authorization_version"] is None
+                else int(row["authorization_version"])
+            ),
+            authorization_policy_hash=(
+                str(row["authorization_policy_hash"])
+                if "authorization_policy_hash" in receipt_cols
+                else ""
+            ),
+            excluded_stations=excluded,
+            sample_eligibility_reason_counts=dict(json.loads(eligibility_json or "{}")),
         )
 
     def get_receipt(self, receipt_id: str) -> ServeAuditReceipt | None:

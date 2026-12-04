@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Sequence
+from typing import Callable, Sequence
 
 from ev_charger_features.telemetry_snapshot_db import (
     StationProfile,
@@ -18,6 +18,9 @@ from .contracts import (
     ResolvedStationFeatures,
     TelemetrySequencePoint,
 )
+
+# 历史样本准入判定回调：输入快照与车辆标识，返回 (是否可用, 依据对象或 None)。
+SampleEligibilityFn = Callable[[StoredTelemetrySnapshot], tuple[bool, object | None]]
 
 
 def extract_hour_bucket(epoch_seconds: int) -> int:
@@ -56,6 +59,53 @@ class OfflinePriorBackupService:
         self.stale_ttl_seconds = max(60, int(stale_ttl_seconds))
         self.sequence_lookback_seconds = max(300, int(sequence_lookback_seconds))
         self.max_sequence_points = max(1, int(max_sequence_points))
+        # 由上层（pipeline + access_control_gateway）按车辆与不可变授权快照绑定的样本准入回调。
+        self._sample_eligibility_fn: SampleEligibilityFn | None = None
+
+    def bind_sample_eligibility_fn(self, eligibility_fn: SampleEligibilityFn | None) -> None:
+        """绑定/解绑断流估时历史样本准入判定（撤权后迟到旧遥测在此被持续隔离）。"""
+        self._sample_eligibility_fn = eligibility_fn
+
+    def _apply_eligibility(
+        self,
+        snapshots: Sequence[StoredTelemetrySnapshot],
+    ) -> tuple[list[StoredTelemetrySnapshot], list[object]]:
+        """按授权网关判定拆分可用样本与逐条隔离依据；未绑定回调时维持原行为（全部可用）。"""
+        if self._sample_eligibility_fn is None:
+            return list(snapshots), []
+        eligible: list[StoredTelemetrySnapshot] = []
+        bases: list[object] = []
+        for snap in snapshots:
+            is_eligible, basis = self._sample_eligibility_fn(snap)
+            if basis is not None:
+                bases.append(basis)
+            if is_eligible:
+                eligible.append(snap)
+        return eligible, bases
+
+    @staticmethod
+    def _build_eligibility_summary(
+        total: Sequence[StoredTelemetrySnapshot],
+        eligible: Sequence[StoredTelemetrySnapshot],
+        bases: Sequence[object],
+    ) -> object | None:
+        if not bases:
+            return None
+        reason_counts: dict[str, int] = {}
+        for basis in bases:
+            code = getattr(getattr(basis, "reason_code", None), "value", None) or str(
+                getattr(basis, "reason_code", "UNKNOWN")
+            )
+            reason_counts[code] = reason_counts.get(code, 0) + 1
+        from ev_charger_features.access_control_gateway import SampleEligibilitySummary
+
+        return SampleEligibilitySummary(
+            considered_count=len(total),
+            eligible_count=len(eligible),
+            excluded_count=len(total) - len(eligible),
+            reason_counts=reason_counts,
+            details=tuple(bases),  # type: ignore[arg-type]
+        )
 
     def compute_historical_prior(
         self,
@@ -64,12 +114,13 @@ class OfflinePriorBackupService:
         as_of_ts: int,
         is_holiday_peak: bool = False,
     ) -> HistoricalPriorEstimate:
-        """仅使用 event_ts < as_of_ts 的历史有效观测计算多级时段先验。"""
+        """仅使用 event_ts < as_of_ts 且通过授权准入的历史有效观测计算多级时段先验。"""
         target_hour = extract_hour_bucket(as_of_ts)
-        station_history = self._db.query_historical_snapshots_before(
+        raw_station_history = self._db.query_historical_snapshots_before(
             as_of_ts=as_of_ts,
             station_id=profile.station_id,
         )
+        station_history, station_bases = self._apply_eligibility(raw_station_history)
         station_same_hour = [
             snap for snap in station_history
             if abs(extract_hour_bucket(snap.event_ts) - target_hour) <= 1
@@ -82,12 +133,16 @@ class OfflinePriorBackupService:
                 prior_level=PriorLevel.STATION_HOUR_PRIOR,
                 cutoff_ts=as_of_ts,
                 is_holiday_peak=is_holiday_peak,
+                eligibility_summary=self._build_eligibility_summary(
+                    raw_station_history, station_history, station_bases
+                ),
             )
 
-        corridor_history = self._db.query_historical_snapshots_before(
+        raw_corridor_history = self._db.query_historical_snapshots_before(
             as_of_ts=as_of_ts,
             corridor_id=profile.corridor_id,
         )
+        corridor_history, corridor_bases = self._apply_eligibility(raw_corridor_history)
         corridor_same_hour = [
             snap for snap in corridor_history
             if abs(extract_hour_bucket(snap.event_ts) - target_hour) <= 1
@@ -100,6 +155,9 @@ class OfflinePriorBackupService:
                 prior_level=PriorLevel.CORRIDOR_HOUR_PRIOR,
                 cutoff_ts=as_of_ts,
                 is_holiday_peak=is_holiday_peak,
+                eligibility_summary=self._build_eligibility_summary(
+                    raw_corridor_history, corridor_history, corridor_bases
+                ),
             )
 
         if station_history:
@@ -110,11 +168,17 @@ class OfflinePriorBackupService:
                 prior_level=PriorLevel.STATION_ALL_HOUR_PRIOR,
                 cutoff_ts=as_of_ts,
                 is_holiday_peak=is_holiday_peak,
+                eligibility_summary=self._build_eligibility_summary(
+                    raw_station_history, station_history, station_bases
+                ),
             )
 
         holiday_queue = 3.5 if is_holiday_peak else 1.5
         conservative_free = max(1.0, round(profile.total_connectors * (0.25 if is_holiday_peak else 0.40), 2))
         conservative_power = round(profile.rated_power_kw * 0.65, 2)
+        # 全部历史样本被授权规则隔离时，保留隔离依据并落到全局保守先验，绝不混入解约/专属样本。
+        all_bases = station_bases or corridor_bases
+        all_raw = raw_station_history or raw_corridor_history
         return HistoricalPriorEstimate(
             station_id=profile.station_id,
             corridor_id=profile.corridor_id,
@@ -127,6 +191,9 @@ class OfflinePriorBackupService:
             expected_live_power_kw=conservative_power,
             expected_ambient_temp_c=20.0,
             max_observed_event_ts=None,
+            sample_eligibility_summary=self._build_eligibility_summary(
+                all_raw, [], all_bases
+            ),
         )
 
     def _aggregate_prior(
@@ -138,6 +205,7 @@ class OfflinePriorBackupService:
         prior_level: PriorLevel,
         cutoff_ts: int,
         is_holiday_peak: bool,
+        eligibility_summary: object | None = None,
     ) -> HistoricalPriorEstimate:
         strict_past = [snap for snap in snapshots if snap.event_ts < cutoff_ts]
         avail_vals = [float(snap.available_connectors) for snap in strict_past if snap.available_connectors is not None]
@@ -167,6 +235,7 @@ class OfflinePriorBackupService:
             expected_live_power_kw=exp_power,
             expected_ambient_temp_c=exp_temp,
             max_observed_event_ts=max_ts,
+            sample_eligibility_summary=eligibility_summary,
         )
 
     def _build_sequence_points(
@@ -184,6 +253,8 @@ class OfflinePriorBackupService:
             include_expired=False,
             strict_before_end=False,
         )
+        # 序列点同样受授权样本准入约束：撤权后迟到的旧遥测不得重新进入特征序列。
+        window_snaps, _ = self._apply_eligibility(window_snaps)
         recent = window_snaps[-self.max_sequence_points :]
         late_count = sum(1 for snap in recent if snap.is_late)
         points: list[TelemetrySequencePoint] = []
@@ -224,6 +295,7 @@ class OfflinePriorBackupService:
         is_holiday_peak: bool = False,
         default_schema_version: str = "v3",
         default_config_hash: str = "prior_only",
+        authorization_version: int | None = None,
     ) -> ResolvedStationFeatures:
         """解析单站在线特征：实时新鲜则直接使用，断流/过期/缺失字段时自动安全回退历史先验。"""
         latest = self._db.get_latest_snapshot_at(profile.station_id, as_of_ts)
@@ -258,6 +330,8 @@ class OfflinePriorBackupService:
                 frame_digest="prior_fallback_missing",
                 late_frame_count=late_count,
                 sequence_points=sequence_points,
+                authorization_version=authorization_version,
+                sample_eligibility_summary=prior.sample_eligibility_summary,
             )
 
         age_seconds = max(0, int(as_of_ts) - int(latest.event_ts))
@@ -289,6 +363,8 @@ class OfflinePriorBackupService:
                 frame_digest=latest.frame_digest,
                 late_frame_count=late_count,
                 sequence_points=sequence_points,
+                authorization_version=authorization_version,
+                sample_eligibility_summary=prior.sample_eligibility_summary,
             )
 
         missing_core = (
@@ -343,4 +419,6 @@ class OfflinePriorBackupService:
             frame_digest=latest.frame_digest,
             late_frame_count=late_count,
             sequence_points=sequence_points,
+            authorization_version=authorization_version,
+            sample_eligibility_summary=prior.sample_eligibility_summary,
         )

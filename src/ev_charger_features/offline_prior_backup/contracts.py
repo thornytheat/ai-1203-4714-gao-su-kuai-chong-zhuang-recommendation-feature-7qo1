@@ -64,6 +64,7 @@ class HistoricalPriorEstimate:
     expected_live_power_kw: float
     expected_ambient_temp_c: float
     max_observed_event_ts: int | None
+    sample_eligibility_summary: Any | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -78,6 +79,11 @@ class HistoricalPriorEstimate:
             "expected_live_power_kw": self.expected_live_power_kw,
             "expected_ambient_temp_c": self.expected_ambient_temp_c,
             "max_observed_event_ts": self.max_observed_event_ts,
+            "sample_eligibility_summary": (
+                self.sample_eligibility_summary.to_dict()
+                if self.sample_eligibility_summary is not None
+                else None
+            ),
         }
 
 
@@ -111,6 +117,8 @@ class ResolvedStationFeatures:
     frame_digest: str
     late_frame_count: int
     sequence_points: tuple[TelemetrySequencePoint, ...]
+    authorization_version: int | None = None
+    sample_eligibility_summary: Any | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -140,4 +148,10 @@ class ResolvedStationFeatures:
             "frame_digest": self.frame_digest,
             "late_frame_count": self.late_frame_count,
             "sequence_length": len(self.sequence_points),
+            "authorization_version": self.authorization_version,
+            "sample_eligibility_summary": (
+                self.sample_eligibility_summary.to_dict()
+                if self.sample_eligibility_summary is not None
+                else None
+            ),
         }

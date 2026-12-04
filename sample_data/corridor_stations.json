@@ -72,6 +72,30 @@
       "rated_power_kw": 240.0,
       "voltage_v": 800.0,
       "operator_name": "CoastalChargeNet"
+    },
+    {
+      "station_id": "G2_EXITED_UP",
+      "station_name": "G2退出运营商走廊遗留快充站(上海-南京方向)",
+      "corridor_id": "G2",
+      "km_post": 96.0,
+      "direction": "UPBOUND",
+      "detour_km": 0.8,
+      "total_connectors": 8,
+      "rated_power_kw": 150.0,
+      "voltage_v": 500.0,
+      "operator_name": "ExitedCorridorOperator"
+    },
+    {
+      "station_id": "G2_FLEET_STARRIDE_UP",
+      "station_name": "G2星驰车企专属液冷超充站(上海-南京方向)",
+      "corridor_id": "G2",
+      "km_post": 58.0,
+      "direction": "UPBOUND",
+      "detour_km": 0.7,
+      "total_connectors": 12,
+      "rated_power_kw": 480.0,
+      "voltage_v": 800.0,
+      "operator_name": "DedicatedFleetChargeCo"
     }
   ],
   "historical_baseline_frames": [
@@ -142,6 +166,34 @@
       "rated_power_kw": 240.0,
       "live_power_kw": 195.0,
       "ambient_temp_c": 17.0,
+      "voltage_v": 800.0,
+      "fault_codes": []
+    },
+    {
+      "schema_version": "v3",
+      "station_id": "G2_EXITED_UP",
+      "corridor_id": "G2",
+      "event_ts": 1796100000,
+      "available_connectors": 2,
+      "total_connectors": 8,
+      "queued_vehicles": 6,
+      "rated_power_kw": 150.0,
+      "live_power_kw": 120.0,
+      "ambient_temp_c": 15.5,
+      "voltage_v": 500.0,
+      "fault_codes": []
+    },
+    {
+      "schema_version": "v3",
+      "station_id": "G2_FLEET_STARRIDE_UP",
+      "corridor_id": "G2",
+      "event_ts": 1796178600,
+      "available_connectors": 9,
+      "total_connectors": 12,
+      "queued_vehicles": 0,
+      "rated_power_kw": 480.0,
+      "live_power_kw": 402.0,
+      "ambient_temp_c": 16.8,
       "voltage_v": 800.0,
       "fault_codes": []
     }

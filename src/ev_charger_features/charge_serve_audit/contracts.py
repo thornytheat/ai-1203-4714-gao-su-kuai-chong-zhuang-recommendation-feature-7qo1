@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -26,6 +26,9 @@ class ServeRankAuditItem:
     config_hash: str
     frame_digest: str
     late_frame_count: int
+    authorization_version: int | None = None
+    admission_reason: str = ""
+    access_type: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -45,6 +48,51 @@ class ServeRankAuditItem:
             "config_hash": self.config_hash,
             "frame_digest": self.frame_digest,
             "late_frame_count": self.late_frame_count,
+            "authorization_version": self.authorization_version,
+            "admission_reason": self.admission_reason,
+            "access_type": self.access_type,
+        }
+
+
+@dataclass(frozen=True)
+class ExcludedStationAudit:
+    """因运营商解约或车辆无权使用而被准入网关剔除、未参与排序的站点记录。"""
+
+    station_id: str
+    operator_name: str
+    access_type: str
+    reason_code: str
+    matched_grant_id: str | None
+    basis: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "station_id": self.station_id,
+            "operator_name": self.operator_name,
+            "access_type": self.access_type,
+            "reason_code": self.reason_code,
+            "matched_grant_id": self.matched_grant_id,
+            "basis": self.basis,
+        }
+
+
+@dataclass(frozen=True)
+class AuthorizationAuditContext:
+    """签发回执时绑定的授权版本与准入/样本隔离审计依据。"""
+
+    authorization_version: int
+    authorization_policy_hash: str
+    excluded_stations: tuple[ExcludedStationAudit, ...] = ()
+    sample_eligibility_reason_counts: dict[str, int] = field(default_factory=dict)
+    station_admission_reasons: dict[str, str] = field(default_factory=dict)
+    station_access_types: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "authorization_version": self.authorization_version,
+            "authorization_policy_hash": self.authorization_policy_hash,
+            "excluded_stations": [item.to_dict() for item in self.excluded_stations],
+            "sample_eligibility_reason_counts": dict(self.sample_eligibility_reason_counts),
         }
 
 
@@ -69,6 +117,10 @@ class ServeAuditReceipt:
     degrade_reason_counts: dict[str, int]
     trip_sentinel_fields: tuple[str, ...]
     items: tuple[ServeRankAuditItem, ...]
+    authorization_version: int | None = None
+    authorization_policy_hash: str = ""
+    excluded_stations: tuple[ExcludedStationAudit, ...] = ()
+    sample_eligibility_reason_counts: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -88,6 +140,10 @@ class ServeAuditReceipt:
             "late_telemetry_station_count": self.late_telemetry_station_count,
             "degrade_reason_counts": dict(self.degrade_reason_counts),
             "trip_sentinel_fields": list(self.trip_sentinel_fields),
+            "authorization_version": self.authorization_version,
+            "authorization_policy_hash": self.authorization_policy_hash,
+            "excluded_stations": [item.to_dict() for item in self.excluded_stations],
+            "sample_eligibility_reason_counts": dict(self.sample_eligibility_reason_counts),
             "items": [item.to_dict() for item in self.items],
         }
 

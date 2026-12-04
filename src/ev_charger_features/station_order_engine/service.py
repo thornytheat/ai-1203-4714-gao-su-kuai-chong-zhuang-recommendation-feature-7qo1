@@ -309,6 +309,7 @@ class StationOrderEngine:
                 config_hash=station.config_hash,
                 frame_digest=station.frame_digest,
                 late_frame_count=station.late_frame_count,
+                authorization_version=station.authorization_version,
             )
             scored_rows.append((sort_key, candidate))
 
@@ -343,6 +344,9 @@ class StationOrderEngine:
                     config_hash=cand.config_hash,
                     frame_digest=cand.frame_digest,
                     late_frame_count=cand.late_frame_count,
+                    authorization_version=cand.authorization_version,
+                    admission_reason=cand.admission_reason,
+                    access_type=cand.access_type,
                 )
             )
 

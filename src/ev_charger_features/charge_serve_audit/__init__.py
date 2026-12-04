@@ -3,6 +3,8 @@
 from .contracts import (
     AtomicExportManifest,
     AuditHealthSummary,
+    AuthorizationAuditContext,
+    ExcludedStationAudit,
     ServeAuditReceipt,
     ServeRankAuditItem,
 )
@@ -11,7 +13,9 @@ from .service import ChargeServeAuditStore, write_json_atomic
 __all__ = [
     "AtomicExportManifest",
     "AuditHealthSummary",
+    "AuthorizationAuditContext",
     "ChargeServeAuditStore",
+    "ExcludedStationAudit",
     "ServeAuditReceipt",
     "ServeRankAuditItem",
     "write_json_atomic",
